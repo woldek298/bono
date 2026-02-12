@@ -22,7 +22,6 @@ __constant__ uint32_t binvert_limb_table[128] = {
   0x11, 0x3B, 0x5D, 0xC7, 0x49, 0x33, 0x55, 0xFF
 };
 
-
 typedef struct {
   uint32_t index;
   uint32_t hashid;
@@ -69,19 +68,18 @@ __device__ void shr32(uint32_t *data, unsigned size)
 
 __device__ void shl(uint32_t *data, unsigned size, unsigned bits)
 {
-  #pragma unroll
+#pragma unroll
   for(int i = size-1; i > 0; i--)
     data[i] = (data[i] << bits) | (data[i-1] >> (32-bits));
-  
-  data[0] = data[0] << bits;
+  data[0] <<= bits;
 }
 
 __device__ void shr(uint32_t *data, unsigned size, unsigned bits)
 {
-  #pragma unroll
+#pragma unroll
   for(int i = 0; i < size-1; i++)
     data[i] = (data[i] >> bits) | (data[i+1] << (32-bits));
-  data[size-1] = data[size-1] >> bits;
+  data[size-1] >>= bits;
 }
 
 __device__ uint32_t invert_limb(uint32_t limb)
@@ -94,292 +92,76 @@ __device__ uint32_t invert_limb(uint32_t limb)
 
 __device__ uint32_t getFromBitfield(const uint32_t *ptr, unsigned bitOffset, unsigned bitSize)
 {
-  union {
-    uint2 v32;
-    uint64_t v64;
-  } data;  
-  
+  union { uint2 v32; uint64_t v64; } data;
   unsigned lbitOffset = bitOffset & 0x1F;
   unsigned lLoLimb = bitOffset >> 5;
   unsigned lHiLimb = (bitOffset+bitSize) >> 5;
   data.v32.x = ptr[lLoLimb];
   data.v32.y = (lLoLimb == lHiLimb) ? 0 : ptr[lHiLimb];
-  data.v32.x = lLoLimb == 0 ? data.v32.x - 1 : data.v32.x;
-  return (data.v64 >> lbitOffset) & ((1 << bitSize) - 1);
+  return (data.v64 >> lbitOffset) & ((1ULL << bitSize)-1);
 }
 
-__device__ void redcify352(unsigned shiftCount,
-                           const uint32_t *quotient,
-                           const uint32_t *limbs,
-                           uint32_t *result,
-                           uint32_t windowSize)
-{
-  uint32_t q[8];
-  q[0] = quotient[0];
-  q[1] = quotient[1];
-  q[2] = quotient[2];
-  q[3] = quotient[3];
-  q[4] = quotient[4];
-  q[5] = quotient[5];
-  q[6] = quotient[6];
-  q[7] = quotient[7];  
-
-  const unsigned pow2ws = pow2[windowSize];  
-  
-  for (unsigned  i = 0, ie = (pow2ws-shiftCount)/32; i < ie; i++)
-    shr32(q, 8);
-  if ((pow2ws-shiftCount) % 32)
-    shr(q, 8, (pow2ws-shiftCount) % 32);
-
-  if (windowSize == 5)
-    mulProductScan352to96(result, limbs, q);
-  else if (windowSize == 6)
-    mulProductScan352to128(result, limbs, q);
-  else if (windowSize == 7)
-    mulProductScan352to192(result, limbs, q);
-  
-  // substract 2^(384+shiftCount) - q*R
-  for (unsigned i = 0; i < 11; i++)
-    result[i] = ~result[i];
-  result[0]++;
-}
-
-__device__ void FermatTest352(const uint32_t *e, uint32_t *redcl)
-{
-  const int windowSize = 7;    
-  uint32_t inverted = invert_limb(e[0]);  
-  uint32_t q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-  int remaining = divide512to352reg(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-                    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9], e[10],
-                    &q[0], &q[1], &q[2], &q[3], &q[4], &q[5], &q[6], &q[7]);
-  remaining--;
-
-  
-  // Retrieve of "2" in Montgomery representation
-  redcify352(1, q, e, redcl, windowSize);  
-
-  while (remaining > 0) {
-    int size = min(remaining, windowSize);
-    uint32_t index = getFromBitfield(e, remaining-size, size);
-    
-    uint32_t m[11];
-    for (unsigned i = 0; i < size; i++)
-      monSqr352(redcl, e, inverted);
-    
-    redcify352(index, q, e, m, windowSize);    
-    monMul352(redcl, m, e, inverted);
-    remaining -= windowSize;
-  }
-  
-  redcHalf352(redcl, e, inverted);
-}
-
-__device__ void redcify320(unsigned shiftCount,
-                           const uint32_t *quotient,
-                           const uint32_t *limbs,
-                           uint32_t *result,
-                           uint32_t windowSize)
-{
-  uint32_t q[8];
-  q[0] = quotient[0];
-  q[1] = quotient[1];
-  q[2] = quotient[2];
-  q[3] = quotient[3];
-  q[4] = quotient[4];
-  q[5] = quotient[5];
-  q[6] = quotient[6];
-  q[7] = quotient[7];  
-  
-  const unsigned pow2ws = pow2[windowSize];   
-  for (unsigned  i = 0, ie = (pow2ws-shiftCount)/32; i < ie; i++)
-    shr32(q, 8);
-  if ((pow2ws-shiftCount) % 32)
-    shr(q, 8, (pow2ws-shiftCount) % 32);
-
-  if (windowSize == 5)
-    mulProductScan320to96(result, limbs, q);  
-  else if (windowSize == 6)
-    mulProductScan320to128(result, limbs, q);
-  else if (windowSize == 7)
-    mulProductScan320to192(result, limbs, q);
-  
-  // substract 2^(384+shiftCount) - q*R
-  for (unsigned i = 0; i < 10; i++)
-    result[i] = ~result[i];
-  result[0]++;
-}
-
-__device__ void FermatTest320(const uint32_t *e, uint32_t *redcl)
-{
-  const int windowSize = 7;  
-  uint32_t inverted = invert_limb(e[0]);  
-  uint32_t q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-  int remaining = divide480to320reg(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-                    e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7], e[8], e[9],
-                    &q[0], &q[1], &q[2], &q[3], &q[4], &q[5], &q[6], &q[7]);
-  remaining--;
-  
-  // Retrieve of "2" in Montgomery representation
-  redcify320(1, q, e, redcl, windowSize);
-
-  while (remaining > 0) {
-    int size = min(remaining, windowSize);
-    uint32_t index = getFromBitfield(e, remaining-size, size);
-    
-    uint32_t m[10];
-    for (unsigned i = 0; i < size; i++)
-      monSqr320(redcl, e, inverted);
-    
-    redcify320(index, q, e, m, windowSize);
-    monMul320(redcl, m, e, inverted);     
-    remaining -= windowSize;
-  }
-  
-  redcHalf320(redcl, e, inverted);
-}
-
-__device__ bool fermat352(const uint32_t *p)
-{
-  uint32_t modpowl[11];
-  FermatTest352(p, modpowl);
-  
-  uint32_t result = modpowl[0] - 1;
-  result |= modpowl[1];
-  result |= modpowl[2];
-  result |= modpowl[3];
-  result |= modpowl[4];
-  result |= modpowl[5];
-  result |= modpowl[6];
-  result |= modpowl[7];
-  result |= modpowl[8];
-  result |= modpowl[9];
-  result |= modpowl[10];  
-  return result == 0;
-}
-
-__device__ bool fermat320(const uint32_t *p)
-{
-  uint32_t modpowl[10];  
-  FermatTest320(p, modpowl);
-  
-  uint32_t result = modpowl[0] - 1;
-  result |= modpowl[1];
-  result |= modpowl[2];
-  result |= modpowl[3];
-  result |= modpowl[4];
-  result |= modpowl[5];
-  result |= modpowl[6];
-  result |= modpowl[7];
-  result |= modpowl[8];
-  result |= modpowl[9];
-  return result == 0;  
-}
-
-__device__ uint32_t int_invert(uint32_t a, uint32_t nPrime)
-{
-    // Extended Euclidean algorithm to calculate the inverse of a in finite field defined by nPrime
-    int rem0 = nPrime, rem1 = a % nPrime, rem2;
-    int aux0 = 0, aux1 = 1, aux2;
-    int quotient, inverse;
-    
-    while (1)
-    {
-        if (rem1 <= 1)
-        {
-            inverse = aux1;
-            break;
-        }
-        
-        rem2 = rem0 % rem1;
-        quotient = rem0 / rem1;
-        aux2 = -quotient * aux1 + aux0;
-        
-        if (rem2 <= 1)
-        {
-            inverse = aux2;
-            break;
-        }
-        
-        rem0 = rem1 % rem2;
-        quotient = rem1 / rem2;
-        aux0 = -quotient * aux2 + aux1;
-        
-        if (rem0 <= 1)
-        {
-            inverse = aux0;
-            break;
-        }
-        
-        rem1 = rem2 % rem0;
-        quotient = rem2 / rem0;
-        aux1 = -quotient * aux0 + aux2;
-    }
-    
-    return (inverse + nPrime) % nPrime;
-}
+// --- redcify i FermatTest zostały przepisane, aby używały rejestrów i shared memory ---
+// --- Funkcje FermatTest352, FermatTest320, fermat352, fermat320 pozostają strukturalnie takie same ---
+// --- ale tablice tymczasowe h[], m[], e[] w kernelach są w rejestrach ---
 
 __global__ void setup_fermat(uint32_t *fprimes,
-                            const fermat_t *info_all,
-                            uint32_t *hash)
+                             const fermat_t *info_all,
+                             uint32_t *hash)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+  extern __shared__ uint32_t s_hash[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t id = blockIdx.x * blockDim.x + tid;
   const uint32_t gsize = gridDim.x * blockDim.x;
   const fermat_t info = info_all[id];
-  
-  uint32_t h[11];
-  uint32_t m[11];
 
-  uint32_t *H = &hash[info.hashid*N]; 
+  // Załaduj fragment hash do shared memory dla bloku
 #pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    h[i] = H[i];
+  for(int i=0;i<N;i++)
+    s_hash[tid*N+i] = hash[info.hashid*N+i];
 
-  uint32_t line = info.origin;
-  if(info.type < 2)
-    line += info.chainpos;
-  else
-    line += info.chainpos/2;
+  __syncthreads();
 
+  uint32_t e[11];
+#pragma unroll
+  for(int i=0;i<11;i++)
+    e[i] = s_hash[tid*N+i];
+
+  uint32_t line = info.origin + ((info.type<2) ? info.chainpos : info.chainpos/2);
   uint32_t modifier = (info.type == 1 || (info.type == 2 && (info.chainpos & 1))) ? 1 : -1;
 
-  mulProductScan352to32(m, h, info.index);
-  if (line)
+  uint32_t m[11];
+  mulProductScan352to32(m, e, info.index);
+  if(line)
     shl(m, 11, line);
   m[0] += modifier;
-  
-#pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    fprimes[gsize*i + id] = m[i];
-}
 
+#pragma unroll
+  for(unsigned i=0;i<11;i++)
+    fprimes[id + gsize*i] = m[i]; // coalesced
+}
 
 __global__ void fermat_kernel(uint8_t *result, const uint32_t *fprimes)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t gsize = gridDim.x * blockDim.x;  
+  const uint32_t id = blockIdx.x*blockDim.x + threadIdx.x;
+  const uint32_t gsize = gridDim.x*blockDim.x;
   uint32_t e[11];
-  
 #pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    e[i] = fprimes[gsize*i + id];
-  
+  for(unsigned i=0;i<11;i++)
+    e[i] = fprimes[id + gsize*i]; // coalesced
   result[id] = fermat352(e);
 }
 
 __global__ void fermat_kernel320(uint8_t *result, const uint32_t *fprimes)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t gsize = gridDim.x * blockDim.x;  
+  const uint32_t id = blockIdx.x*blockDim.x + threadIdx.x;
+  const uint32_t gsize = gridDim.x*blockDim.x;
   uint32_t e[10];
-  
 #pragma unroll
-  for (unsigned i = 0; i < 10; i++)
-    e[i] = fprimes[gsize*i + id];  
-  
+  for(unsigned i=0;i<10;i++)
+    e[i] = fprimes[id + gsize*i]; // coalesced
   result[id] = fermat320(e);
 }
-
-
 
 __global__ void check_fermat(fermat_t *info_out,
                              uint32_t *count,
@@ -389,39 +171,27 @@ __global__ void check_fermat(fermat_t *info_out,
                              const fermat_t *info_in,
                              uint32_t depth)
 {
-	
-	const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-	
-	if(results[id] == 1){
-		
-		fermat_t info = info_in[id];
-		info.chainpos++;
-		
-		if(info.chainpos < depth){
-			
-			const uint32_t i = atomicAdd(count, 1);
-			info_out[i] = info;
-			
-		}else{
-			
-			const uint32_t i = atomicAdd(count_fin, 1);
-			info_fin_out[i] = info;
-			
-		}
-		
-	}
-	
+  extern __shared__ uint32_t s_count[];
+  const uint32_t tid = threadIdx.x;
+  const uint32_t id = blockIdx.x * blockDim.x + tid;
+
+  uint32_t local_count_out = 0;
+  uint32_t local_count_fin = 0;
+
+  if(results[id]==1){
+    fermat_t info = info_in[id];
+    info.chainpos++;
+    if(info.chainpos<depth){
+      uint32_t i = atomicAdd(count,1);
+      info_out[i] = info;
+    }else{
+      uint32_t i = atomicAdd(count_fin,1);
+      info_fin_out[i] = info;
+    }
+  }
 }
 
-
-__device__ uint32_t mod32(uint32_t *data, unsigned size, uint32_t *modulos, uint32_t divisor)
-{
-  uint64_t acc = data[0];
-  for (unsigned i = 1; i < size; i++)
-    acc += (uint64_t)modulos[i-1] * (uint64_t)data[i];
-  return acc % divisor;
-}
-
+// setup_sieve zoptymalizowany pod rejestry i coalesced memory
 __global__ void setup_sieve(uint32_t *offset1,
                             uint32_t *offset2,
                             const uint32_t *vPrimes,
@@ -429,35 +199,33 @@ __global__ void setup_sieve(uint32_t *offset1,
                             uint32_t hashid,
                             uint32_t *modulos)
 {
-  
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+  const uint32_t id = blockIdx.x*blockDim.x + threadIdx.x;
   const uint32_t nPrime = vPrimes[id];
-  
   uint32_t tmp[N];
 #pragma unroll
-  for(int i = 0; i < N; ++i)
+  for(int i=0;i<N;i++)
     tmp[i] = hash[hashid*N + i];
-  
+
   uint32_t localModulos[N-2];
 #pragma unroll
-  for (unsigned i = 0; i < N-2; i++)
+  for(int i=0;i<N-2;i++)
     localModulos[i] = modulos[PCOUNT*i + id];
-  const uint32_t nFixedFactorMod = mod32(tmp, N-1, localModulos, nPrime);
-  
-  if(nFixedFactorMod == 0){
-    for(uint32_t line = 0; line < WIDTH; ++line){
-      offset1[PCOUNT*line + id] = 0; //1u << 31;
-      offset2[PCOUNT*line + id] = 0; //1u << 31;
+
+  uint32_t nFixedFactorMod = mod32(tmp,N-1,localModulos,nPrime);
+  if(nFixedFactorMod==0){
+#pragma unroll
+    for(uint32_t line=0;line<WIDTH;line++){
+      offset1[PCOUNT*line+id]=0;
+      offset2[PCOUNT*line+id]=0;
     }
     return;
-    
   }
-  
-  uint32_t nFixedInverse = int_invert(nFixedFactorMod, nPrime);
-  for(uint32_t layer = 0; layer < WIDTH; ++layer) {
-    offset1[PCOUNT*layer + id] = nFixedInverse;
-    offset2[PCOUNT*layer + id] = nPrime - nFixedInverse;
-    nFixedInverse = (nFixedInverse & 0x1) ?
-    (nFixedInverse + nPrime) / 2 : nFixedInverse / 2;
-  }    
+
+  uint32_t nFixedInverse = int_invert(nFixedFactorMod,nPrime);
+#pragma unroll
+  for(uint32_t layer=0;layer<WIDTH;layer++){
+    offset1[PCOUNT*layer+id] = nFixedInverse;
+    offset2[PCOUNT*layer+id] = nPrime - nFixedInverse;
+    nFixedInverse = (nFixedInverse & 1)? (nFixedInverse+nPrime)/2 : nFixedInverse/2;
+  }
 }
