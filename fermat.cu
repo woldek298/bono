@@ -319,38 +319,43 @@ __device__ uint32_t int_invert(uint32_t a, uint32_t nPrime)
 }
 
 __global__ void setup_fermat(uint32_t *fprimes,
-                            const fermat_t *info_all,
-                            uint32_t *hash)
+                             const fermat_t *info_all,
+                             const uint32_t *hash)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t gsize = gridDim.x * blockDim.x;
-  const fermat_t info = info_all[id];
-  
-  uint32_t h[11];
-  uint32_t m[11];
+    const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+    const fermat_t info = info_all[id];
 
-  uint32_t *H = &hash[info.hashid*N]; 
+    uint32_t h[11];
+    uint32_t m[11];
+
+    const uint32_t *H = &hash[info.hashid * N];
+
 #pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    h[i] = H[i];
+    for (int i = 0; i < 11; i++)
+        h[i] = H[i];
 
-  uint32_t line = info.origin;
-  if(info.type < 2)
-    line += info.chainpos;
-  else
-    line += info.chainpos/2;
+    uint32_t line = info.origin;
+    if (info.type < 2)
+        line += info.chainpos;
+    else
+        line += info.chainpos >> 1;
 
-  uint32_t modifier = (info.type == 1 || (info.type == 2 && (info.chainpos & 1))) ? 1 : -1;
+    uint32_t modifier =
+        (info.type == 1 || (info.type == 2 && (info.chainpos & 1))) ? 1 : -1;
 
-  mulProductScan352to32(m, h, info.index);
-  if (line)
-    shl(m, 11, line);
-  m[0] += modifier;
-  
+    mulProductScan352to32(m, h, info.index);
+
+    if (line)
+        shl(m, 11, line);
+
+    m[0] += modifier;
+
+    // AoS layout
 #pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    fprimes[gsize*i + id] = m[i];
+    for (int i = 0; i < 11; i++)
+        fprimes[id * 11 + i] = m[i];
 }
+
 
 
 __global__ void fermat_kernel(uint8_t *result, const uint32_t *fprimes)
@@ -379,8 +384,6 @@ __global__ void fermat_kernel320(uint8_t *result, const uint32_t *fprimes)
   result[id] = fermat320(e);
 }
 
-
-
 __global__ void check_fermat(fermat_t *info_out,
                              uint32_t *count,
                              fermat_t *info_fin_out,
@@ -389,30 +392,47 @@ __global__ void check_fermat(fermat_t *info_out,
                              const fermat_t *info_in,
                              uint32_t depth)
 {
-	
-	const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-	
-	if(results[id] == 1){
-		
-		fermat_t info = info_in[id];
-		info.chainpos++;
-		
-		if(info.chainpos < depth){
-			
-			const uint32_t i = atomicAdd(count, 1);
-			info_out[i] = info;
-			
-		}else{
-			
-			const uint32_t i = atomicAdd(count_fin, 1);
-			info_fin_out[i] = info;
-			
-		}
-		
-	}
-	
-}
+    const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint32_t lane = threadIdx.x & 31;
 
+    bool passed = (results[id] == 1);
+
+    unsigned mask = __ballot_sync(0xffffffff, passed);
+    int warpCount = __popc(mask);
+
+    if (warpCount == 0)
+        return;
+
+    int leader = __ffs(mask) - 1;
+
+    uint32_t baseIndex = 0;
+    uint32_t baseIndexFin = 0;
+
+    if (lane == leader)
+    {
+        baseIndex = atomicAdd(count, warpCount);
+    }
+
+    baseIndex = __shfl_sync(0xffffffff, baseIndex, leader);
+
+    int offset = __popc(mask & ((1u << lane) - 1));
+
+    if (passed)
+    {
+        fermat_t info = info_in[id];
+        info.chainpos++;
+
+        if (info.chainpos < depth)
+        {
+            info_out[baseIndex + offset] = info;
+        }
+        else
+        {
+            uint32_t idxFin = atomicAdd(count_fin, 1);
+            info_fin_out[idxFin] = info;
+        }
+    }
+}
 
 __device__ uint32_t mod32(uint32_t *data, unsigned size, uint32_t *modulos, uint32_t divisor)
 {
