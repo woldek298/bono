@@ -1,5 +1,6 @@
 #define N 12
 #define SCOUNT PCOUNT
+#define DEV_INLINE __device__ __forceinline__
 
 __constant__ uint32_t pow2[9] = {1, 2, 4, 8, 16, 32, 64, 128, 256};
 
@@ -59,7 +60,7 @@ __global__ void getconfig(config_t *conf)
   *conf = c;
 }
 
-__device__ void shr32(uint32_t *data, unsigned size)
+DEV_INLINE void shr32(uint32_t *data, unsigned size)
 {
 #pragma unroll
   for (int j = 1; j < size; j++)
@@ -67,7 +68,7 @@ __device__ void shr32(uint32_t *data, unsigned size)
   data[size-1] = 0;
 }
 
-__device__ void shl(uint32_t *data, unsigned size, unsigned bits)
+DEV_INLINE void shl(uint32_t *data, unsigned size, unsigned bits)
 {
   #pragma unroll
   for(int i = size-1; i > 0; i--)
@@ -76,7 +77,7 @@ __device__ void shl(uint32_t *data, unsigned size, unsigned bits)
   data[0] = data[0] << bits;
 }
 
-__device__ void shr(uint32_t *data, unsigned size, unsigned bits)
+DEV_INLINE void shr(uint32_t *data, unsigned size, unsigned bits)
 {
   #pragma unroll
   for(int i = 0; i < size-1; i++)
@@ -108,7 +109,7 @@ __device__ uint32_t getFromBitfield(const uint32_t *ptr, unsigned bitOffset, uns
   return (data.v64 >> lbitOffset) & ((1 << bitSize) - 1);
 }
 
-__device__ void redcify352(unsigned shiftCount,
+DEV_INLINE void redcify352(unsigned shiftCount,
                            const uint32_t *quotient,
                            const uint32_t *limbs,
                            uint32_t *result,
@@ -144,7 +145,7 @@ __device__ void redcify352(unsigned shiftCount,
   result[0]++;
 }
 
-__device__ void FermatTest352(const uint32_t *e, uint32_t *redcl)
+DEV_INLINE void FermatTest352(const uint32_t *e, uint32_t *redcl)
 {
   const int windowSize = 7;    
   uint32_t inverted = invert_limb(e[0]);  
@@ -174,7 +175,7 @@ __device__ void FermatTest352(const uint32_t *e, uint32_t *redcl)
   redcHalf352(redcl, e, inverted);
 }
 
-__device__ void redcify320(unsigned shiftCount,
+DEV_INLINE void redcify320(unsigned shiftCount,
                            const uint32_t *quotient,
                            const uint32_t *limbs,
                            uint32_t *result,
@@ -209,7 +210,7 @@ __device__ void redcify320(unsigned shiftCount,
   result[0]++;
 }
 
-__device__ void FermatTest320(const uint32_t *e, uint32_t *redcl)
+DEV_INLINE void FermatTest320(const uint32_t *e, uint32_t *redcl)
 {
   const int windowSize = 7;  
   uint32_t inverted = invert_limb(e[0]);  
@@ -358,31 +359,35 @@ __global__ void setup_fermat(uint32_t *fprimes,
 
 
 
-__global__ void fermat_kernel(uint8_t *result, const uint32_t *fprimes)
+__global__ void fermat_kernel(uint8_t *result,
+                              const uint32_t *fprimes)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t gsize = gridDim.x * blockDim.x;  
-  uint32_t e[11];
-  
+    const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+
+    uint32_t e[11];
+
 #pragma unroll
-  for (unsigned i = 0; i < 11; i++)
-    e[i] = fprimes[gsize*i + id];
-  
-  result[id] = fermat352(e);
+    for (int i = 0; i < 11; i++)
+        e[i] = fprimes[id * 11 + i];
+
+    result[id] = fermat352(e);
 }
 
-__global__ void fermat_kernel320(uint8_t *result, const uint32_t *fprimes)
+
+__global__ void fermat_kernel320(uint8_t *result,
+                                 const uint32_t *fprimes)
 {
-  const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
-  const uint32_t gsize = gridDim.x * blockDim.x;  
-  uint32_t e[10];
-  
+    const uint32_t id = blockIdx.x * blockDim.x + threadIdx.x;
+
+    uint32_t e[10];
+
 #pragma unroll
-  for (unsigned i = 0; i < 10; i++)
-    e[i] = fprimes[gsize*i + id];  
-  
-  result[id] = fermat320(e);
+    for (int i = 0; i < 10; i++)
+        e[i] = fprimes[id * 10 + i];
+
+    result[id] = fermat320(e);
 }
+
 
 __global__ void check_fermat(fermat_t *info_out,
                              uint32_t *count,
