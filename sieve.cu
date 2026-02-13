@@ -1,5 +1,5 @@
 #define S1RUNS (sizeof(nps_all)/sizeof(uint32_t))
-#define NLIFO 4
+#define NLIFO 8
 
 // for 1024 threads in group
 #if (LSIZELOG2 == 10)
@@ -48,17 +48,17 @@ __global__ void sieve(uint32_t *gsieve_all,
     uint32_t pos = loffset & 0x7FFFFFFF;
 
     poff += 1u << nps;
-    pos += __umul24((uint32_t)(fentry * fiprime), prime);
+    pos += (uint32_t)(fentry * fiprime) * prime;
       pos -= entry;
     pos += ((int)pos < 0 ? prime : 0);
     pos += ((int)pos < 0 ? prime : 0);
     pos -= (pos >= prime ? prime : 0);
     pos -= (pos >= prime ? prime : 0);
 
-    pos += __umul24(lpoff, prime);
+    pos += lpoff * prime;
 
     uint4 vpos = {pos,
-                  pos + __umul24(var, prime),
+                  pos + var * prime,
                   pos + __umul24(var*2, prime),
                   pos + __umul24(var*3, prime)};
 
@@ -72,7 +72,7 @@ __global__ void sieve(uint32_t *gsieve_all,
       uint32_t bit2 = orb << (vpos.y % 32);
       uint32_t bit3 = orb << (vpos.z % 32);
       uint32_t bit4 = orb << (vpos.w % 32);
-      const uint32_t add = var*4*prime >> 5;
+      var * 4 * prime
       while (s4 < se) {
         atomicOr(s1, bit1);
         atomicOr(s2, bit2);
@@ -139,7 +139,7 @@ __global__ void sieve(uint32_t *gsieve_all,
     const float fiprime = __int_as_float(fiplifo[lpos]);
     uint32_t pos = olifo[lpos];
     
-    pos += __umul24((uint32_t)(fentry * fiprime), prime);
+    pos += (uint32_t)(fentry * fiprime) * prime;
       pos -= entry;
     pos += ((int)pos < 0 ? prime : 0);
     pos += ((int)pos < 0 ? prime : 0);
@@ -212,7 +212,7 @@ __global__ void sieve(uint32_t *gsieve_all,
     const float fiprime = __int_as_float(fiplifo[lpos]);
     uint32_t pos = olifo[lpos];
 
-    pos += __umul24((uint32_t)(fentry * fiprime), prime);
+    pos += (uint32_t)(fentry * fiprime) * prime;
       pos -= entry;
     pos += ((int)pos < 0 ? prime : 0);
     pos += ((int)pos < 0 ? prime : 0);
